@@ -1,0 +1,10 @@
+{
+  "id": "obsidian-lottie-icons",
+  "name": "Lottie Icons",
+  "version": "1.0.0",
+  "minAppVersion": "1.0.0",
+  "description": "Assign animated Lottie icons to folders in your vault.",
+  "author": "Custom",
+  "authorUrl": "",
+  "isDesktopOnly": true
+}
