@@ -46,17 +46,39 @@ class LottieIconsPlugin extends Plugin {
       // Retry with increasing delays to catch make-md's async React render.
       // Skip check in _doRefresh prevents re-creating icons that already exist.
       [0, 800, 2000, 5000].forEach(ms => setTimeout(() => this.refreshIcons(), ms));
+      // Periodic fallback: virtual scroll may not trigger DOM/scroll events reliably.
+      // _doRefresh skips icons that already have SVG, so this is lightweight.
+      this._pollInterval = setInterval(() => this._doRefresh(), 600);
     });
   }
 
   _setupObserver() {
     if (this._observer) this._observer.disconnect();
 
+    // Remove previous scroll listener if any
+    if (this._scrollTarget && this._scrollHandler) {
+      this._scrollTarget.removeEventListener('scroll', this._scrollHandler, { capture: true });
+      this._scrollTarget = null;
+    }
+
     const container = document.querySelector('.nav-files-container');
     if (container) {
-      // File explorer already exists — observe it directly
-      this._observer = new MutationObserver(() => this.refreshIcons());
+      // File explorer already exists — observe it directly.
+      // Filter out mutations that originate inside .lottie-folder-icon so that
+      // lottie's own SVG updates don't continuously reset the debounce timer.
+      this._observer = new MutationObserver((mutations) => {
+        const relevant = mutations.some(m => !m.target.closest?.('.lottie-folder-icon'));
+        if (relevant) this.refreshIcons();
+      });
       this._observer.observe(container, { childList: true, subtree: true });
+
+      // Also handle scroll: virtual scrolling may reposition items via CSS
+      // without triggering childList mutations, so icons need re-check on scroll.
+      // Use capture:true because scroll events don't bubble — the actual scrollable
+      // element is a child of .nav-files-container.
+      this._scrollHandler = () => this.refreshIcons();
+      this._scrollTarget = container;
+      container.addEventListener('scroll', this._scrollHandler, { passive: true, capture: true });
     } else {
       // File explorer not rendered yet — watch body until it appears, then switch
       this._observer = new MutationObserver(() => {
@@ -71,7 +93,11 @@ class LottieIconsPlugin extends Plugin {
   }
 
   onunload() {
+    if (this._pollInterval) clearInterval(this._pollInterval);
     if (this._observer) this._observer.disconnect();
+    if (this._scrollTarget && this._scrollHandler) {
+      this._scrollTarget.removeEventListener('scroll', this._scrollHandler, { capture: true });
+    }
     document.querySelectorAll('.lottie-folder-icon').forEach(el => {
       if (el._lottieAnim) el._lottieAnim.destroy();
       el.remove();
@@ -129,6 +155,7 @@ class LottieIconsPlugin extends Plugin {
   async renderLottie(container, jsonFile) {
     try {
       if (container._lottieAnim) { container._lottieAnim.destroy(); container._lottieAnim = null; }
+      container._lottieRendering = true;
       const jsonContent = await this.app.vault.adapter.read(this.settings.lottieFolderPath + '/' + jsonFile);
       container._lottieAnim = lottie.loadAnimation({
         container, renderer: 'svg', loop: true, autoplay: true,
@@ -136,6 +163,8 @@ class LottieIconsPlugin extends Plugin {
       });
     } catch (e) {
       console.error('[LottieIcons] render failed:', jsonFile, e);
+    } finally {
+      container._lottieRendering = false;
     }
   }
 
@@ -160,8 +189,11 @@ class LottieIconsPlugin extends Plugin {
       const jsonFile = this.iconMap[itemPath];
       const existing = navEl.querySelector('.lottie-folder-icon');
 
-      // Skip re-render if already showing the correct icon
-      if (existing && existing.dataset.lottieFile === (jsonFile || '')) return;
+      // Skip re-render only if the icon exists, has the right file,
+      // AND is either actively rendering or already has SVG content.
+      // (Avoids false-skip when iconEl exists but animation never rendered.)
+      if (existing && existing.dataset.lottieFile === (jsonFile || '') &&
+          (existing._lottieRendering || existing.querySelector('svg'))) return;
 
       if (existing) { if (existing._lottieAnim) existing._lottieAnim.destroy(); existing.remove(); }
 
